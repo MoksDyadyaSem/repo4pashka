@@ -1,0 +1,89 @@
+asyncapi: 3.0.0
+info:
+  title: События книжного каталога
+  version: 1.0.0
+  description: API издателя library-service. eventId сохраняется при повторной публикации.
+defaultContentType: application/json
+servers:
+  localRabbit:
+    host: localhost:5672
+    protocol: amqp
+channels:
+  filmCreated:
+    address: film.created.v1
+    servers:
+      - $ref: '#/servers/localRabbit'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: films.domain.v1
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+    messages:
+      created:
+        $ref: '#/components/messages/FilmCreated'
+operations:
+  publishFilmCreated:
+    action: send
+    channel:
+      $ref: '#/channels/filmCreated'
+    messages:
+      - $ref: '#/channels/filmCreated/messages/created'
+components:
+  messages:
+    FilmCreated:
+      name: film.created.v1
+      contentType: application/json
+      correlationId:
+        location: $message.payload#/requestId
+      payload:
+        $ref: '#/components/schemas/FilmCreatedEnvelope'
+  schemas:
+    FilmCreatedEnvelope:
+      type: object
+      additionalProperties: true
+      required: [eventId, eventType, eventVersion, occurredAt, subject, requestId, data]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+          const: film.created.v1
+        eventVersion:
+          type: string
+          const: '1.0'
+        occurredAt:
+          type: string
+          format: date-time
+        subject:
+          type: string
+          maxLength: 240
+          pattern: '^film/[0-9a-f-]{36}$'
+        requestId:
+          type: string
+          format: uuid
+        traceparent:
+          type: [string, 'null']
+          description: Исходный контекст HTTP-операции. Публикация имеет собственную трассу.
+        data:
+          type: object
+          additionalProperties: true
+          required: [filmId, directorId, title, catalogCode]
+          properties:
+            filmId:
+              type: string
+              format: uuid
+            directorId:
+              type: string
+              format: uuid
+            title:
+              type: string
+              minLength: 1
+            catalogCode:
+              type: string
+              minLength: 1

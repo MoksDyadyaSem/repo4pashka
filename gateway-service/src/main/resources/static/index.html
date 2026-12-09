@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Каталог фильмов — показать и доказать</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f9;color:#203047;font:16px/1.6 system-ui}header,main{max-width:1000px;margin:auto;padding:1.5rem}header{padding-bottom:0}h1,h2,h3{line-height:1.3}h1{margin:.5rem 0}p{margin:.6rem 0}.topic{background:white;border:1px solid #dbe2eb;border-radius:12px;padding:1.5rem;margin:1.5rem 0}.step{border-top:1px solid #e1e6ed;padding:1rem 0}.step h3{margin:.3rem 0}.step-number{display:inline-block;background:#e8effa;color:#214d86;border-radius:50%;width:1.8rem;text-align:center;margin-right:.5rem}.hint{color:#5d6c80;font-size:.95rem}button,.login{display:inline-block;padding:.6rem .9rem;border:1px solid #aebdd0;border-radius:6px;background:#fff;color:#214d86;font:inherit;cursor:pointer;margin:.4rem .4rem .4rem 0;text-decoration:none}button:hover,.login:hover{background:#edf3fb}button:disabled{opacity:.5;cursor:wait}.run{background:#214d86;color:#fff}.run:hover{background:#173b69}nav{display:flex;flex-wrap:wrap;gap:.7rem;margin:1rem 0}nav a{color:#214d86}.status{min-height:1.6rem}.conclusion{padding:.8rem;border-left:4px solid #8797ac;background:#f0f3f7}.passed{border-color:#26845b;background:#eef8f2}.failed{border-color:#b14a41;background:#fff2ef}pre{overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#182536;color:#eef3fb;padding:1rem;border-radius:6px;font-size:.85rem}table{width:100%;border-collapse:collapse;font-size:.9rem}th,td{text-align:left;padding:.6rem;border-bottom:1px solid #dbe2eb;overflow-wrap:anywhere}.table-wrap{overflow:auto}.evidence:empty{display:none}.path{padding:.8rem;background:#edf3fb;border-radius:6px}.step-output{overflow-anchor:none}code{overflow-wrap:anywhere}button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid #5496dc;outline-offset:3px}@media(max-width:600px){header,main{padding:1rem}.topic{padding:1rem}th,td{padding:.4rem}}
+
+.http-exchange{border:1px solid #cbd6e4;border-radius:10px;margin:1rem 0;overflow:hidden;background:#fff}.http-bar{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;padding:.8rem 1rem;background:#edf3fb;border-bottom:1px solid #cbd6e4}.http-address{min-width:0;display:flex;align-items:flex-start;gap:.6rem}.http-method{font-weight:750;color:#214d86}.http-url{overflow-wrap:anywhere;white-space:normal}.http-status{flex-shrink:0;font-weight:650}.http-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.http-pane{min-width:0;padding:1rem}.http-pane+.http-pane{border-left:1px solid #dbe2eb}.http-pane h4{margin:0 0 .6rem}.http-pane pre{margin:0;overflow:visible;border-radius:6px;min-height:8rem}.http-note{margin:0;padding:.6rem 1rem;border-top:1px solid #dbe2eb;color:#5d6c80;font-size:.85rem}.http-status[data-kind="success"]{color:#17643e}.http-status[data-kind="error"]{color:#a03930}.record{margin:1rem 0}.record h4{margin:.5rem 0}@media(max-width:760px){.http-columns{grid-template-columns:1fr}.http-pane+.http-pane{border-left:0;border-top:1px solid #dbe2eb}.http-bar{flex-direction:column;gap:.4rem}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Каталог фильмов</h1>
+  <p>Данные, авторизация и взаимодействие сервисов. В каждом разделе доступны запросы, ответы и результаты проверок.</p>
+  <a class="login" href="/oauth2/authorization/keycloak">Войти как editor / editor</a>
+  <span id="session" role="status">Проверяем вход…</span>
+  <p class="hint">Вход нужен один раз. Подготовка фильма есть в каждой теме, где он нужен. Тестовые записи создаются только по явно подписанной кнопке. Обновление страницы начинает новые опыты.</p>
+  <nav aria-label="Темы" id="navigation"></nav>
+</header>
+<main id="topics"></main>
+<script>
+const state = {film: null, filmBody: null, operation: null, trace: null, busy: false};
+let output;
+const el = (tag, text, className) => {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+};
+function message(text, passed) {
+  output.append(el('p', text, 'conclusion' + (passed === undefined ? '' : passed ? ' passed' : ' failed')));
+}
+function outcome(title, lines, passed) {
+  const box = el('article', undefined, 'conclusion ' + (passed ? 'passed' : 'failed'));
+  box.append(el('h4', title));
+  lines.forEach(line => box.append(el('p', line)));
+  output.prepend(box);
+}
+function record(title, body) {
+  const card = el('article', undefined, 'record');
+  card.append(el('h4', title), el('pre', typeof body === 'string' ? body : JSON.stringify(body, null, 2)));
+  output.append(card);
+}
+function httpText(firstLine, headers, body) {
+  const lines = Object.entries(headers).map(([name,value]) => name + ': ' + value);
+  const text = body === undefined ? '(без тела)' : typeof body === 'string' ? body : JSON.stringify(body, null, 2);
+  return [firstLine, ...lines, '', text].join('\n');
+}
+function shellQuote(value) {
+  return "'" + String(value).replaceAll("'", "'\\''") + "'";
+}
+function curlCommand(method, url, headers, body, cookie) {
+  const lines = ['curl --include --request ' + shellQuote(method) + ' ' + shellQuote(url),
+    '  --cookie ' + (cookie ? shellQuote(cookie) : '"SESSION=${DEMO_SESSION:?Нажмите кнопку подстановки cookie или задайте DEMO_SESSION}"')];
+  for (const [name, value] of Object.entries(headers)) {
+    lines.push('  --header ' + shellQuote(name + ': ' + value));
+  }
+  if (body !== undefined) lines.push('  --data-raw ' + shellQuote(JSON.stringify(body)));
+  return lines.join(' \\\n');
+}
+function exchangeCard(method, path, headers, body) {
+  const url = new URL(path, location.href).href;
+  const card = el('article', undefined, 'http-exchange');
+  card.setAttribute('aria-label', method + ' ' + url);
+  const bar = el('div', undefined, 'http-bar');
+  const address = el('div', undefined, 'http-address');
+  address.append(el('span', method, 'http-method'), el('code', url, 'http-url'));
+  const status = el('span', 'Ожидаем ответ…', 'http-status');
+  bar.append(address, status);
+  const columns = el('div', undefined, 'http-columns');
+  const sent = el('section', undefined, 'http-pane');
+  sent.append(el('h4', 'Запрос'), el('pre', httpText(method + ' ' + url, headers, body)));
+  let curl = curlCommand(method, url, headers, body);
+  const curlText = el('pre', curl);
+  const withCookie = el('button', 'Подставить cookie в curl');
+  const copy = el('button', 'Копировать curl');
+  const copyStatus = el('span');
+  copyStatus.setAttribute('role', 'status');
+  withCookie.addEventListener('click', async () => {
+    withCookie.disabled = true;
+    copyStatus.textContent = ' Получаем cookie…';
+    try {
+      const csrfResponse = await fetch('/bff/csrf', {credentials:'same-origin', cache:'no-store', redirect:'error'});
+      if (!csrfResponse.ok) throw new Error('Не удалось получить CSRF-токен');
+      const token = await csrfResponse.json();
+      const response = await fetch('/bff/demo/session-cookie', {method:'POST', credentials:'same-origin',
+        cache:'no-store', redirect:'error', headers:{[token.headerName]:token.token}});
+      if (!response.ok) throw new Error('HTTP ' + response.status + ': войдите и проверьте, что включён локальный демо-режим');
+      const {cookie} = await response.json();
+      if (!cookie) throw new Error('Сервер не вернул cookie сеанса');
+      curl = curlCommand(method, url, headers, body, cookie);
+      curlText.textContent = curl;
+      copyStatus.textContent = ' Cookie подставлена. Можно копировать curl.';
+    } catch (error) { copyStatus.textContent = ' Не удалось получить cookie: ' + error.message; }
+    finally { withCookie.disabled = false; }
+  });
+  copy.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(curl); copyStatus.textContent = ' Скопировано'; }
+    catch { copyStatus.textContent = ' Выделите curl и скопируйте вручную.'; }
+  });
+  sent.append(el('h4', 'Тот же запрос через curl'), curlText, withCookie, copy, copyStatus,
+    el('p', 'Кнопка подставляет cookie текущего сеанса прямо в команду. После выхода или нового входа сформируйте запрос заново: cookie и CSRF должны относиться к одному сеансу. Команда с cookie даёт доступ от вашего имени; не пересылайте её другим.', 'hint'));
+  const received = el('section', undefined, 'http-pane');
+  const responseBody = el('pre', 'Запрос выполняется…');
+  received.append(el('h4', 'Ответ'), responseBody);
+  columns.append(sent, received);
+  card.append(bar, columns, el('p', 'Слева — запрос приложения, справа — ответ с основными заголовками. Cookie текущего сеанса браузер прикладывает автоматически.', 'http-note'));
+  output.append(card);
+  return {
+    complete(response, result) {
+      status.textContent = 'HTTP ' + result.status + ' · ' + result.timeMs + ' мс';
+      status.dataset.kind = response.ok ? 'success' : 'error';
+      const responseHeaders = {};
+      for (const name of ['Content-Type', 'X-Request-ID', 'Idempotency-Replayed']) {
+        const value = response.headers.get(name);
+        if (value !== null) responseHeaders[name] = value;
+      }
+      responseBody.textContent = httpText('HTTP ' + result.status, responseHeaders, result.body);
+    },
+    fail(error) {
+      status.textContent = 'Ответ не получен';
+      status.dataset.kind = 'error';
+      responseBody.textContent = error.message;
+    }
+  };
+}
+function table(headers, rows) {
+  const wrap = el('div', undefined, 'table-wrap');
+  const grid = el('table');
+  const head = el('tr');
+  headers.forEach(text => head.append(el('th', text)));
+  const thead = el('thead'); thead.append(head); grid.append(thead);
+  const tbody = el('tbody');
+  rows.forEach(values => { const row = el('tr'); values.forEach(text => row.append(el('td', String(text ?? '—')))); tbody.append(row); });
+  grid.append(tbody); wrap.append(grid); output.append(wrap);
+}
+async function request(path, {method = 'GET', body, csrf = false, headers = {}, showExchange = true} = {}) {
+  if (csrf) {
+    const response = await request('/bff/csrf', {showExchange:false});
+    const token = requireOk(response);
+    if (!token.headerName || !token.token) throw new Error('Не получен CSRF-токен');
+    headers = {...headers, [token.headerName]: token.token};
+  }
+  if (body !== undefined) headers = {'Content-Type': 'application/json', ...headers};
+  const card = showExchange ? exchangeCard(method, path, headers, body) : null;
+  const started = performance.now();
+  try {
+    const response = await fetch(path, {method, credentials: 'same-origin', redirect: 'manual', headers,
+      ...(body !== undefined ? {body: JSON.stringify(body)} : {})});
+    if (response.type === 'opaqueredirect' || response.redirected) throw new Error('Сначала войдите через Keycloak кнопкой в начале страницы');
+    const text = await response.text();
+    let parsed; try { parsed = JSON.parse(text); } catch { parsed = text; }
+    const result = {status: response.status, ok: response.ok, body: parsed,
+      requestId: response.headers.get('X-Request-ID'), replayed: response.headers.get('Idempotency-Replayed'),
+      timeMs: Math.round(performance.now() - started)};
+    card?.complete(response, result);
+    return result;
+  } catch (error) {
+    card?.fail(error);
+    throw error;
+  }
+}
+
+function requireOk(response) {
+  if (!response.ok) throw new Error('HTTP ' + response.status + ': действие не выполнено. Смотрите ответ в карточке этого шага.');
+  return response.body;
+}
+function selectedFilm() {
+  if (!state.film) throw new Error('Нажмите «Подготовить фильм» в первом шаге этой темы');
+  return state.film;
+}
+async function createFilm() {
+  const director = requireOk(await request('/api/directors', {method:'POST', csrf:true, body:{name:'Demo Director'}}));
+  state.filmBody = {title:'Demo Film', catalogCode:'DEMO-' + crypto.randomUUID().replaceAll('-','').slice(0,15), directorId:director.id, releaseYear:2020};
+  state.film = requireOk(await request('/api/films', {method:'POST', csrf:true, body:state.filmBody}));
+  message('Создан фильм «' + state.film.title + '». UUID: ' + state.film.id, true);
+}
+async function prepareFilm() {
+  const films = requireOk(await request('/api/films'));
+  if (!Array.isArray(films) || !films.length) {
+    message('Каталог пуст. Нажмите соседнюю кнопку «Создать тестовый фильм»; затем продолжайте здесь.');
+    return;
+  }
+  state.film = films[0];
+  message('Выбран существующий фильм «' + state.film.title + '». UUID: ' + state.film.id, true);
+}
+async function recommend(id) {
+  const requestId = crypto.randomUUID();
+  const traceId = crypto.randomUUID().replaceAll('-','');
+  const response = await request('/api/films/' + id + '/recommendation', {headers:{
+    'X-Request-ID':requestId, traceparent:'00-' + traceId + '-00f067aa0ba902b7-01'}});
+  state.trace = {requestId,traceId,status:response.status};
+  table(['Идентификатор','Значение'], [['Request ID',requestId],['Trace ID',traceId]]);
+  message('Эти номера сохранены. Следующий шаг сам найдёт трассу и логи — ничего копировать не нужно.');
+  message('Request ID ответа совпадает с отправленным: ' + (response.requestId === requestId ? 'да' : 'нет'), response.requestId === requestId);
+  return response;
+}
+function hex(value, length) {
+  if (typeof value !== 'string') return '';
+  if (new RegExp('^[a-f0-9]{' + length + '}$','i').test(value)) return value.toLowerCase();
+  try { return Array.from(atob(value), c => c.charCodeAt(0).toString(16).padStart(2,'0')).join(''); } catch { return value; }
+}
+function traceRows(body) {
+  const batches = [...(body.batches || []), ...(body.resourceSpans || [])];
+  return batches.flatMap(batch => {
+    const service = (batch.resource?.attributes || []).find(attribute => attribute.key === 'service.name')?.value?.stringValue || 'Неизвестный сервис';
+    return [...(batch.scopeSpans || []), ...(batch.instrumentationLibrarySpans || [])]
+      .flatMap(scope => scope.spans || []).filter(span => /^http /i.test(span.name))
+      .map(span => ({...span, service, id:hex(span.spanId,16), parent:hex(span.parentSpanId,16)}));
+  }).sort((a,b) => Number(BigInt(a.startTimeUnixNano || 0) - BigInt(b.startTimeUnixNano || 0)));
+}
+async function evidence() {
+  if (!state.trace) throw new Error('Сначала отправьте запрос рекомендаций в предыдущем шаге');
+  const {requestId,traceId} = state.trace;
+  const trace = await request('/bff/demo/traces/' + traceId);
+  if (trace.ok) {
+    const spans = traceRows(trace.body);
+    const byId = new Map(spans.map(span => [span.id,span]));
+    const depth = span => { let count=0; const seen=new Set([span.id]); while(byId.has(span.parent) && !seen.has(span.parent)) {seen.add(span.parent);count++;span=byId.get(span.parent);} return count; };
+    table(['Кто выполнял','Участок запроса','Время, мс','Результат'],spans.map(span => [
+      '↳ '.repeat(depth(span)) + span.service, span.name,
+      (Number(BigInt(span.endTimeUnixNano || 0) - BigInt(span.startTimeUnixNano || 0))/1e6).toFixed(1),
+      span.status?.code === 'STATUS_CODE_ERROR' || span.status?.code === 2 ? 'Ошибка' : 'Без отметки ошибки']));
+    message('Tempo вернул HTTP-участков: ' + spans.length + '. В штатном пути ожидаем 5; при повторах их больше.', spans.length >= 5);
+  } else {
+    message('Трасса пока не получена. Сборщик доставляет её не мгновенно; повторите эту кнопку через несколько секунд.');
+  }
+  const logs = await request('/bff/demo/logs/' + requestId);
+  if (!logs.ok) { message('Loki не вернул логи. Проверьте, что инфраструктура запущена, и повторите кнопку.'); return; }
+  const rows = (logs.body.data?.result || []).flatMap(stream => (stream.values || []).map(([time,line]) => {
+    let entry; try { entry=JSON.parse(line); } catch { return null; }
+    return {entry,service:stream.stream?.service || entry['service.name'] || 'Неизвестный сервис',time};
+  })).filter(Boolean).filter(row => row.entry.requestId === requestId).sort((a,b)=>Number(BigInt(a.time)-BigInt(b.time)));
+  table(['Сервис','Request ID','Trace ID','Событие'],rows.map(({entry,service})=>[
+    service,entry.requestId,entry.traceId,entry.event || entry.message || '—']));
+  const services = new Set(rows.filter(row => row.entry.traceId === traceId).map(row=>row.service));
+  message('Общие Request ID и Trace ID найдены в ' + services.size + ' сервисах. Для полного штатного пути ожидаем 3.',services.size >= 3);
+  if (!rows.length) message('Логи ещё не доставлены. Подождите несколько секунд и повторите эту кнопку.');
+}
+const actions = {
+  prepare:prepareFilm, create:createFilm,
+  read:async()=>{const film=selectedFilm();const response=await request('/api/films/'+film.id);message('Вернулся выбранный UUID: '+(response.body.id===film.id),response.ok && response.body.id===film.id);},
+  duplicate:async()=>{if(!state.filmBody) throw new Error('Для этого опыта сначала создайте тестовый фильм в шаге 1');const r=await request('/api/films',{method:'POST',csrf:true,body:state.filmBody});message('Ожидаем 409: код каталога уже занят.',r.status===409);},
+  user:async()=>{const r=await request('/bff/me');const user=requireOk(r);message('Вошёл пользователь: '+user.name,true);},
+  csrf:async()=>{const r=await request('/bff/csrf');requireOk(r);table(['Имя заголовка','CSRF-токен'],[[r.body.headerName,r.body.token]]);},
+  noCsrf:async()=>{const r=await request('/api/directors',{method:'POST',body:{name:'Without CSRF'}});message('Без CSRF ожидаем отказ 403, даже если пользователь вошёл.',r.status===403);},
+  withCsrf:async()=>{const r=await request('/api/directors',{method:'POST',csrf:true,body:{name:'CSRF Demo'}});message('Для editor ожидаем 201; для student с правильным CSRF — 403.',r.status===201 || r.status===403);},
+  direct:async()=>{const r=await request('/bff/demo/catalog-without-token');const body=requireOk(r);message('Прямой каталог без Bearer ответил HTTP '+body.status+'. Ожидаем 401.',body.status===401);},
+  viaBff:async()=>{const r=await request('/api/films');requireOk(r);message('Через BFF каталог вернул список. Браузер отправил cookie, BFF добавил Bearer-токен.',Array.isArray(r.body));},
+  recommend:()=>recommend(selectedFilm().id),
+  missing:()=>recommend(crypto.randomUUID()), evidence,
+  ordinary:async()=>{const body={name:'Ordinary-'+crypto.randomUUID()};const a=requireOk(await request('/api/directors',{method:'POST',csrf:true,body}));const b=requireOk(await request('/api/directors',{method:'POST',csrf:true,body}));table(['Первый UUID','Второй UUID'],[[a.id,b.id]]);message('Два обычных POST создали два объекта.',a.id!==b.id);},
+  first:async()=>{state.operation={key:crypto.randomUUID(),name:'Idempotent-'+crypto.randomUUID(),first:null};const op=state.operation;const r=await request('/api/directors/idempotent',{method:'POST',csrf:true,headers:{'Idempotency-Key':op.key},body:{name:op.name}});op.first=requireOk(r);table(['Ключ','UUID режиссёра','Повтор'],[[op.key,op.first.id,r.replayed]]);outcome('Создана одна запись. Теперь нажмите «Повторить с тем же ключом».', ['ID режиссёра: '+op.first.id, 'Ключ операции: '+op.key, 'Ниже — этот POST и его ответ. CSRF уже приложен в заголовке.'], r.status===201 && r.replayed==='false');},
+  replay:async()=>{const op=state.operation;if(!op?.first)throw new Error('Сначала выполните первый запрос в предыдущем шаге');const r=await request('/api/directors/idempotent',{method:'POST',csrf:true,headers:{'Idempotency-Key':op.key},body:{name:op.name}});requireOk(r);table(['Первый UUID','Повторный UUID','Idempotency-Replayed'],[[op.first.id,r.body.id,r.replayed]]);outcome(op.first.id===r.body.id && r.replayed==='true' ? 'ID совпали: сервер вернул прежнюю запись.' : 'Ожидаемый повтор не подтверждён.', ['ID после создания: '+op.first.id, 'ID после повтора: '+r.body.id, 'Сервер подтвердил повтор: Idempotency-Replayed='+r.replayed, 'Теперь нажмите «Посчитать записи»: проверим отсутствие дубликата.'], op.first.id===r.body.id && r.replayed==='true');},
+  idemProof:async()=>{const op=state.operation;if(!op?.first)throw new Error('Сначала выполните первый идемпотентный запрос');const list=requireOk(await request('/api/directors'));const count=list.filter(item=>item.name===op.name).length;outcome(count===1 ? 'Доказано: повтор не создал вторую запись.' : 'Проверка не прошла: ожидаем одну запись.', ['Записей именно этого опыта: '+count, 'Ищем имя: '+op.name, 'Всего в каталоге: '+list.length+'. Старые записи в результат опыта не входят.'], count===1);record('Независимая SQL-проверка',`cd /Users/makarenkom/IdeaProjects/08-timeouts-retry-idempotency\ndocker compose exec -T postgres psql -U course -d library -c "SELECT operation_key,state,director_id FROM director_idempotency WHERE operation_key='${op.key}'::uuid;"`);},
+  mismatch:async()=>{if(!state.operation)throw new Error('Сначала выполните первый запрос');const r=await request('/api/directors/idempotent',{method:'POST',csrf:true,headers:{'Idempotency-Key':state.operation.key},body:{name:'Changed name'}});message('Тот же ключ с другим именем: ожидаем 422.',r.status===422);},
+  targets:async()=>{const body=requireOk(await request('/bff/demo/targets'));const targets=(body.data?.activeTargets || []).filter(t=>['gateway-service','library-service','recommendation-service'].includes(t.labels.job));table(['Сервис','Сбор метрик'],targets.map(t=>[t.labels.job,t.health]));message('Три сервиса доступны для Prometheus.',targets.length===3 && targets.every(t=>t.health==='up'));},
+  alerts:async()=>{const body=requireOk(await request('/bff/demo/alerts'));const alerts=body.data?.alerts || [];table(['Алерт','Состояние'],alerts.map(a=>[a.labels.alertname,a.state]));message(alerts.length?'Это реальные активные предупреждения Prometheus.':'Активных предупреждений сейчас нет. Это штатный результат без отказа.');}
+};
+const setup = ['Подготовить фильм','Используем существующий фильм. Если каталог пуст, явно создайте тестовые записи соседней кнопкой.','prepare','Выбрать существующий фильм','create','Создать тестовый фильм'];
+const jwtCommand = `demo_token() {
+  curl -fsS http://localhost:8085/realms/course/protocol/openid-connect/token \\
+    --data-urlencode grant_type=client_credentials \\
+    --data-urlencode "client_id=course-$1-client" \\
+    --data-urlencode "client_secret=course-$1-secret" | jq -er .access_token
+}
+SERVICE_TOKEN=$(demo_token service)
+OPS_TOKEN=$(demo_token ops)
+OTHER_TOKEN=$(demo_token other)
+DEMO_REC=http://localhost:8083/internal/recommendations/22222222-2222-4222-8222-222222222222
+curl -sS -o /dev/null -w 'Без токена: %{http_code}\\n' "$DEMO_REC"
+curl -sS -o /dev/null -w 'SERVICE: %{http_code}\\n' -H "Authorization: Bearer $SERVICE_TOKEN" "$DEMO_REC"
+curl -sS -o /dev/null -w 'OPERATOR: %{http_code}\\n' -H "Authorization: Bearer $OPS_TOKEN" "$DEMO_REC"
+curl -sS -o /dev/null -w 'Чужой aud: %{http_code}\\n' -H "Authorization: Bearer $OTHER_TOKEN" "$DEMO_REC"`;
+const rootCommand = 'cd /Users/makarenkom/IdeaProjects/08-timeouts-retry-idempotency\n';
+const slowCommand = "demo_token() {\n  curl -fsS http://localhost:8085/realms/course/protocol/openid-connect/token \\\n    --data-urlencode grant_type=client_credentials \\\n    --data-urlencode \"client_id=course-$1-client\" \\\n    --data-urlencode \"client_secret=course-$1-secret\" | jq -er .access_token\n}\ndemo_mode() {\n  local token\n  token=$(demo_token ops) || return\n  curl -fsS -X PUT -H \"Authorization: Bearer $token\" \\\n    \"http://localhost:8083/internal/admin/failure-mode?mode=$1&seconds=${2:-120}\"\n}\ndemo_traffic() {\n  local token attempt\n  token=$(demo_token service) || return\n  for ((attempt=0; attempt<$1; attempt++)); do\n    curl -sS --max-time 5 -o /dev/null -w '%{http_code} %{time_total}s\\n' \\\n      -H \"Authorization: Bearer $token\" \\\n      http://localhost:8083/internal/recommendations/22222222-2222-4222-8222-222222222222\n    sleep 0.2\n  done\n}\ndemo_mode NORMAL\ndemo_traffic 30\n( trap 'demo_mode NORMAL' EXIT; demo_mode SLOW 45; demo_traffic 20 )";
+const failCommand = "demo_token() {\n  curl -fsS http://localhost:8085/realms/course/protocol/openid-connect/token \\\n    --data-urlencode grant_type=client_credentials \\\n    --data-urlencode \"client_id=course-$1-client\" \\\n    --data-urlencode \"client_secret=course-$1-secret\" | jq -er .access_token\n}\ndemo_mode() {\n  local token\n  token=$(demo_token ops) || return\n  curl -fsS -X PUT -H \"Authorization: Bearer $token\" \\\n    \"http://localhost:8083/internal/admin/failure-mode?mode=$1&seconds=${2:-120}\"\n}\ndemo_traffic() {\n  local token attempt\n  token=$(demo_token service) || return\n  for ((attempt=0; attempt<$1; attempt++)); do\n    curl -sS --max-time 5 -o /dev/null -w '%{http_code} %{time_total}s\\n' \\\n      -H \"Authorization: Bearer $token\" \\\n      http://localhost:8083/internal/recommendations/22222222-2222-4222-8222-222222222222\n    sleep 0.2\n  done\n}\ndemo_mode NORMAL\ndemo_traffic 30\n( trap 'demo_mode NORMAL' EXIT; demo_mode FAIL 120; demo_traffic 100; sleep 25 )\ndemo_traffic 30";
+const proxyCommand = "demo_proxy() {\n  local proxy payload\n  proxy=$(curl -fsS -A sop-demo http://localhost:8474/proxies/recommendation) || return\n  if jq -e 'any(.toxics[]; .name != \"course-lab09-latency\")' <<< \"$proxy\" > /dev/null; then\n    printf '%s\\n' 'Есть посторонние правила; остановите опыт и разберитесь с ними.' >&2\n    return 1\n  fi\n  if jq -e 'any(.toxics[]; .name == \"course-lab09-latency\")' <<< \"$proxy\" > /dev/null; then\n    curl -fsS -A sop-demo -X DELETE http://localhost:8474/proxies/recommendation/toxics/course-lab09-latency || return\n  fi\n  payload=$(jq -c --arg mode \"$1\" '{name,listen,upstream,enabled:($mode != \"DISCONNECT\")}' <<< \"$proxy\")\n  curl -fsS -A sop-demo -H 'Content-Type: application/json' -d \"$payload\" http://localhost:8474/proxies/recommendation > /dev/null || return\n  if [ \"$1\" = LATENCY ]; then\n    curl -fsS -A sop-demo -H 'Content-Type: application/json' -d \\\n      '{\"name\":\"course-lab09-latency\",\"type\":\"latency\",\"stream\":\"downstream\",\"toxicity\":1,\"attributes\":{\"latency\":1300,\"jitter\":100}}' \\\n      http://localhost:8474/proxies/recommendation/toxics\n  fi\n}\ndemo_proxy LATENCY";
+const topics = [
+{id:'data',title:'1. Данные и миграции',meaning:'Каталог хранит фильмы в PostgreSQL. После перезапуска Java данные остаются. Flyway применяет изменения схемы по порядку.',code:'CatalogService → FilmRepository → PostgreSQL; миграции V1–V5.',steps:[setup,['Прочитать фильм','Ответ должен содержать выбранный UUID. После перезапуска только каталога нажмите ещё раз: UUID не изменится.','read','Прочитать фильм'],['Повторное создание фильма','Создайте тестовый фильм в шаге 1, затем повторите его создание. Ожидаем 409.','duplicate','Повторить создание'],['Проверить базу','Команды выполняются в терминале. В истории ожидаем пять успешных миграций.',rootCommand+"docker compose exec -T postgres psql -U course -d library -c 'SELECT id,title,catalog_code FROM films;'\ndocker compose exec -T postgres psql -U course -d library -c 'SELECT version,success FROM flyway_schema_history ORDER BY installed_rank;'",'command']]},
+{id:'session-topic',title:'2. Сеанс, cookie и CSRF',meaning:'Сеанс сообщает серверу, кто вошёл. CSRF-токен — отдельное значение для защиты изменяющего запроса. Роль отдельно определяет, разрешено ли действие.',code:'SecurityConfig, BffController.csrf и @PreAuthorize в CatalogController.',steps:[['Узнать пользователя','Сначала войдите через кнопку в начале страницы.','user','Проверить вход'],['Увидеть CSRF','Токен виден в таблице; браузер отправит его в заголовке следующего POST.','csrf','Показать CSRF-токен'],['Запрос без CSRF','Отправляем POST с cookie, но без CSRF. Ожидаем 403.','noCsrf','Отправить без CSRF'],['Запрос с CSRF','Кнопка создаёт режиссёра. Editor получает 201. Student с правильным CSRF получает 403 — это уже недостаток роли.','withCsrf','Создать с CSRF'],['Проверка выхода и смены сеанса','Этот тест отдельно проверяет локальный вход каталога и старую cookie после выхода. Ожидаем нулевые Failures, Errors и Skipped.',rootCommand+'./mvnw -pl library-service -Dtest=SessionHttpTest test','command']]},
+{id:'jwt',title:'3. OAuth, OIDC и JWT',meaning:'Keycloak выдаёт подписанный токен. Рекомендации проверяют подпись, адресата aud, срок и роль. Пригодный токен не обязательно даёт право на любой метод.',code:'course-realm.json, JwtDecoderConfig, JwtRoleConverter, RecommendationController.',steps:[['Сравнить права сервисных клиентов','Скопируйте один законченный блок в терминал. Он получает токены и сразу выполняет четыре проверки. Токены остаются в переменных, а не в браузере.',jwtCommand,'command'],['Доступ к рекомендациям','Без токена — 401. Роль SERVICE разрешает получать рекомендации — 200. Роль OPERATOR предназначена для служебных методов и не разрешает этот вызов — 403. Токен с другим aud предназначен другому сервису и отклоняется — 401.',null]]},
+{id:'bff',title:'5. Gateway и BFF',meaning:'Два пути к каталогу: прямой запрос без токена и запрос через BFF с сеансом пользователя.',code:'Маршрут library и TokenRelay в application.yml. Redis хранит сеанс BFF.',steps:[['Проверить прямой доступ','BFF выполнит фиксированный запрос к каталогу без Bearer и без cookie. Ниже покажется именно статус каталога.','direct','Запросить каталог без токена'],['Пройти через BFF','Браузер отправит cookie. BFF добавит токен пользователя в запрос к каталогу. Ожидаем 200 и список.','viaBff','Прочитать через BFF'],['Прямой доступ и доступ через BFF','Напрямую без токена каталог возвращает 401. Через BFF с действующим сеансом — 200 и список фильмов. BFF передаёт токен пользователя в каталог; Redis хранит сеанс.',null]]},
+{id:'tracing',title:'6. Корреляция и трассировка',meaning:'Один запрос проходит несколько сервисов. Request ID связывает записи в логах, Trace ID — участки выполнения. Трасса и связанные логи доступны в этом разделе.',code:'RequestIds, RequestIdFilter, RequestIdWebFilter, RestClient; Tempo хранит трассы, Loki — логи.',steps:[setup,['Отправить один запрос','Ожидаемый путь: браузер → BFF → каталог → Toxiproxy → рекомендации. Кнопка сама создаст и сохранит Request ID и Trace ID.','recommend','Запросить рекомендации'],['Трасса и логи запроса','Получаем трассу из Tempo и логи из Loki. В норме ожидаем пять HTTP-участков и общие Request ID / Trace ID в трёх сервисах. Если данные ещё доставляются, повторите эту же кнопку через несколько секунд.','evidence','Показать трассу и логи'],['Связь трассы и логов','В таблице трассы видны вложенные вызовы и время. В таблице логов — те же номера у gateway, каталога и рекомендаций. Данные поступают из Tempo и Loki.',null]]},
+{id:'metrics',title:'7. Наблюдаемость',meaning:'Метрики показывают общую картину, логи — событие, трасса — путь запроса. Здесь можно прочитать состояние Prometheus, не открывая Grafana.',code:'RecommendationService: Counter, Timer, Gauge; DiagnosticMode: NORMAL/SLOW/FAIL; alerts.yml: пороги алертов.',steps:[['Проверить сбор метрик','Prometheus должен видеть три сервиса в состоянии up.','targets','Показать сервисы Prometheus'],['Создать штатный трафик','Выберите фильм и запросите рекомендации. Для проверки конкретного запроса рядом есть таблицы трассы и логов.','prepare','Выбрать фильм','create','Создать тестовый фильм'],['Выполнить запрос','Появятся реальные HTTP-код и время ответа.','recommend','Запросить рекомендации'],['Успешные ответы с задержкой','Скопируйте блок в Bash: он сам определит функции, подаст NORMAL и SLOW трафик. В SLOW ожидаем 200, но около 750 мс или больше. Ошибок может не быть, а доля быстрых ответов ухудшается.',slowCommand,'command'],['Ошибки сервиса рекомендаций','Во время выполнения FAIL обновляйте алерты следующим шагом на этой же странице. В конце команда восстановит NORMAL.',failCommand,'command'],['Посмотреть активные алерты','При штатной работе список может быть пустым. После искусственного FAIL правило ждёт превышения 20%, минимум 10 запросов в минуту и непрерывные 20 секунд условия.','alerts','Обновить алерты'],['Проверить правила отдельно','Тест правил проверяет пороги и переходы без реального ожидания минут.',rootCommand+'docker compose exec -T -w /etc/prometheus prometheus promtool test rules rules-test.yml','command']]},
+{id:'resilience',title:'8. Идемпотентность, таймауты и повторы',meaning:'Одинаковый ключ обозначает одно намерение. Повтор возвращает прежний результат. Таймаут ограничивает ожидание, retry повторяет только разрешённый безопасный GET.',code:'IdempotentDirectorService: одна транзакция для ключа и режиссёра. RecommendationRetry, RetryDelay и TimeBudget: не более двух попыток.',steps:[['Создать одну запись','Начните здесь. Нажмите один раз. Сразу под кнопкой появится ID созданного режиссёра.','first','Создать с новым ключом'],['Повторить создание','Нажмите после предыдущего шага. Сразу под этой кнопкой увидите оба ID рядом и результат сравнения.','replay','Повторить с тем же ключом'],['Убедиться, что запись одна','Считаем только запись нашего опыта. Остальные режиссёры не мешают. Результат будет сразу под кнопкой.','idemProof','Посчитать записи'],['Для сравнения: без ключа','Эта кнопка специально создаст две записи. В ответах будут разные ID.','ordinary','Создать дважды без ключа'],['Изменить тело со старым ключом','Ожидаем 422. Ключ нельзя использовать для другого намерения.','mismatch','Отправить другое имя'],['Подготовить фильм для опыта с сетью','Этот опыт независим от создания режиссёра выше.','prepare','Выбрать фильм','create','Создать тестовый фильм'],['Проверить штатный GET','До включения задержки запрос должен вернуть 200. Если уже получаете ошибку, сначала восстановите сеть командой NORMAL ниже.','recommend','Проверить без задержки'],['Включить задержку ответа','Скопируйте в Bash: функция проверит посторонние правила и добавит задержку 1300 мс. В конце опыта обязательно восстановите сеть.',proxyCommand,'command'],['GET при задержке ответа','Без задержки сервис возвращает 200. При включённой задержке ответа 1300 мс ожидается 504 после двух попыток. Число попыток видно в трассе и логах следующего шага.','recommend','Получить рекомендации'],['Попытки запроса в трассе и логах','При сетевой задержке видны attempt 1 → retry → attempt 2. У рекомендаций ответ может быть успешным: сеть задержала уже готовый ответ.','evidence','Загрузить трассу и логи'],['Восстановить сеть','Выполните в том же Bash, где определена demo_proxy. Затем повторите GET выше: снова ожидаем 200. Правило Toxiproxy не отключается само по времени.','demo_proxy NORMAL','command'],['Проверить восстановление','После NORMAL тот же GET снова должен вернуть 200.','recommend','Проверить после восстановления'],['Конкурентные запросы, откат и лимит времени','Автоматические проверки: одна запись при одновременных запросах с одним ключом, откат обеих таблиц при сбое и отказ от повтора при нехватке времени.',rootCommand+"./mvnw -pl library-service '-Dtest=DirectorIdempotencyIntegrationTest,RecommendationRetryTest,ServiceTokenClientTest' test",'command']]}
+];
+const navigation=document.getElementById('navigation');
+const main=document.getElementById('topics');
+for(const topic of topics){
+  const link=el('a',topic.title);link.href='#'+topic.id;navigation.append(link);
+  const section=el('section',undefined,'topic');section.id=topic.id;
+  section.append(el('h2',topic.title),el('p',topic.meaning),el('p','Реализация: '+topic.code,'hint'));
+  topic.steps.forEach((spec,index)=>{
+    const [title,description,action,label,otherAction,otherLabel]=spec;
+    const step=el('div',undefined,'step');
+    const heading=el('h3');heading.append(el('span',String(index+1),'step-number'),document.createTextNode(title));
+    step.append(heading,el('p',description));
+    const status=el('p',undefined,'status');status.setAttribute('role','status');
+    const result=el('div',undefined,'step-output');result.setAttribute('aria-live','polite');
+    if(label==='command'){
+      const code=el('pre',action);const copy=el('button','Копировать команду');
+      copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(action);status.textContent='Скопировано. Вставьте в терминал.';}catch{status.textContent='Выделите команду и скопируйте вручную.';}});
+      step.append(code,copy);
+    }else if(action){
+      for(const [name,text] of [[action,label],[otherAction,otherLabel]]){
+        if(!name)continue;
+        const button=el('button',text,'run');button.dataset.action=name;
+        button.addEventListener('click',async()=>{
+          if(state.busy)return;state.busy=true;output=result;result.replaceChildren();
+          document.querySelectorAll('button.run').forEach(item=>{item.disabled=true;});status.textContent='Выполняется…';
+          try{await actions[name]();status.textContent='';}
+          catch(error){status.textContent=error.message;message('Шаг не завершён: '+error.message,false);}
+          finally{state.busy=false;document.querySelectorAll('button.run').forEach(item=>{item.disabled=false;});}
+        });
+        step.append(button);
+      }
+    }
+    step.append(status,result);section.append(step);
+  });
+  main.append(section);
+}
+fetch('/bff/me',{credentials:'same-origin',redirect:'manual'}).then(async response=>{
+  if(!response.ok || response.type==='opaqueredirect')throw new Error();
+  const user=await response.json();document.getElementById('session').textContent='Вы вошли как '+user.name;
+}).catch(()=>{document.getElementById('session').textContent='Для HTTP-опытов войдите через Keycloak.';});
+</script>
+</body>
+</html>

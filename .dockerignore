@@ -1,0 +1,13 @@
+.git
+.idea
+.agents
+.codex
+.aws
+**/target
+runtime-logs
+evidence
+**/*.log
+.env
+.env.*
+!.env.example
+**/*.md
